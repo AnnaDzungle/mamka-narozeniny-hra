@@ -1,0 +1,634 @@
+﻿<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>P&#345;&#237;pad: Ztracen&#253; p&#345;edm&#283;t</title>
+  <style>
+    :root {
+      --text: #fff4e5;
+      --muted: #d9c2a7;
+      --border: rgba(255, 228, 191, 0.22);
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: radial-gradient(circle at top, #352841 0%, #1b1522 45%, #0f0d12 100%);
+      color: var(--text); font-family: "Trebuchet MS", Verdana, sans-serif;
+    }
+    #shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+    #game {
+      position: relative;
+      width: min(96vw, 1500px);
+      aspect-ratio: 3 / 2;
+      height: auto;
+      max-height: 92vh;
+      border-radius: 26px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+      background: #17131c;
+    }
+    #pause-overlay, #fatal-overlay {
+      position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+      padding: 18px; background: rgba(10, 9, 14, 0.62); z-index: 20;
+    }
+    #pause-overlay.visible, #fatal-overlay.visible { display: flex; }
+    .panel {
+      width: min(92vw, 430px);
+      background: linear-gradient(180deg, rgba(48, 37, 58, 0.98), rgba(28, 22, 34, 0.98));
+      border: 1px solid var(--border); border-radius: 22px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.36); padding: 18px; text-align: center;
+    }
+    .panel h2 { margin: 0 0 10px; color: #ffdca7; font-size: clamp(22px, 5vw, 28px); }
+    .panel p { margin: 0 0 14px; color: var(--muted); line-height: 1.45; font-size: clamp(15px, 3vw, 18px); white-space: pre-line; }
+    .row { display: flex; gap: 10px; margin-top: 14px; }
+    button {
+      flex: 1; border: 0; border-radius: 16px; padding: 13px 14px; font-size: 17px; font-weight: 700;
+      cursor: pointer; transition: transform 120ms ease, filter 120ms ease;
+    }
+    button:hover, button:active { transform: translateY(-1px) scale(1.01); filter: brightness(1.05); }
+    .primary { background: linear-gradient(180deg, #f5c77e, #e2a352); color: #2e2014; }
+    .secondary { background: rgba(255, 246, 234, 0.08); color: var(--text); border: 1px solid rgba(255, 231, 197, 0.18); }
+  </style>
+</head>
+<body>
+  <div id="shell">
+    <div id="game"></div>
+    <div id="pause-overlay">
+      <div class="panel">
+        <h2>Pauza</h2>
+        <p>M&#367;&#382;e&#353; pokra&#269;ovat, nebo za&#269;&#237;t cel&#233; p&#225;tr&#225;n&#237; znovu.</p>
+        <div class="row">
+          <button id="pause-continue" class="secondary">Pokra&#269;ovat</button>
+          <button id="pause-restart" class="primary">Restartovat hru</button>
+        </div>
+      </div>
+    </div>
+    <div id="fatal-overlay">
+      <div class="panel">
+        <h2>Hra se nena&#269;etla</h2>
+        <p id="fatal-text">Zkus pros&#237;m obnovit str&#225;nku.</p>
+        <div class="row"><button id="fatal-reload" class="primary">Obnovit str&#225;nku</button></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.addEventListener('error', function (event) {
+      var box = document.getElementById('fatal-overlay');
+      var txt = document.getElementById('fatal-text');
+      var detail = event && event.error ? (event.error.stack || event.error.message || event.message) : event.message;
+      if (txt) txt.textContent = 'Došlo k chybě v JavaScriptu: ' + detail;
+      if (box) box.classList.add('visible');
+    });
+    window.addEventListener('unhandledrejection', function (event) {
+      var box = document.getElementById('fatal-overlay');
+      var txt = document.getElementById('fatal-text');
+      var reason = event && event.reason ? (event.reason.stack || event.reason.message || String(event.reason)) : 'Neznámá chyba.';
+      if (txt) txt.textContent = 'Došlo k chybě v JavaScriptu: ' + reason;
+      if (box) box.classList.add('visible');
+    });
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <script>
+    (function () {
+      if (typeof Phaser === 'undefined') {
+        document.getElementById('fatal-text').textContent = 'Phaser se nenačetl z CDN. Zkontroluj prosím připojení k internetu a obnov stránku.';
+        document.getElementById('fatal-overlay').classList.add('visible');
+        return;
+      }
+      var COLORS = { bg: 0x17131c, floor: 0x2d2434, floor2: 0x372c40, gold: 0xefb768, cream: 0xfff0d5, teal: 0x8cc4b6, rose: 0xe5a1aa, dark: 0x0e0b11 };
+      var FX_CTX = null;
+      var AUDIO = { musicEl: null, volume: 0.26, enabled: true, triedAutoplay: false, startTimer: null, startAt: 20, ready: false, pendingPlay: false };
+      var STATE = { clues: {}, talks: {}, finalSpeechDone: false, livingIntroStep: 0, livingIntroDone: false };
+      var pauseUi = {
+        root: document.getElementById('pause-overlay'),
+        continueBtn: document.getElementById('pause-continue'),
+        restartBtn: document.getElementById('pause-restart'),
+        scene: null
+      };
+      function resetState() { STATE.clues = {}; STATE.talks = {}; STATE.finalSpeechDone = false; STATE.livingIntroStep = 0; STATE.livingIntroDone = false; }
+      function setClue(id) { STATE.clues[id] = true; }
+      function setTalk(id) { STATE.talks[id] = true; }
+      function isPersistentItem(id) { return id === 'door-kitchen' || id === 'door-final' || id === 'gift'; }
+      function hasAll(list, source) { for (var i = 0; i < list.length; i += 1) { if (!source[list[i]]) return false; } return true; }
+      function livingDone() { return hasAll(['tv', 'couch', 'remote'], STATE.clues) && hasAll(['zdenda', 'anicka', 'maruska'], STATE.talks); }
+      function kitchenDone() { return hasAll(['oven', 'form', 'bowl', 'car'], STATE.clues); }
+      function finalReady() { return kitchenDone() && hasAll(['calendar', 'plates', 'spoons'], STATE.clues); }
+      function currentLivingNpcId() { return ['zdenda', 'anicka', 'maruska'][STATE.livingIntroStep] || null; }
+      function rr(g, x, y, w, h, r, fill, line, alpha) {
+        g.fillStyle(fill, alpha === undefined ? 1 : alpha); g.lineStyle(2, line, 0.9); g.fillRoundedRect(x, y, w, h, r); g.strokeRoundedRect(x, y, w, h, r);
+      }
+      function makeTexture(scene, key, w, h, draw) {
+        if (scene.textures.exists(key)) return; var g = scene.make.graphics({ add: false }); draw(g); g.generateTexture(key, w, h); g.destroy();
+      }
+      function makeTextures(scene) {
+        makeTexture(scene, 'player', 40, 54, function (g) {
+          g.fillStyle(0x4b395c, 1); g.fillRoundedRect(10, 8, 20, 16, 6); g.fillStyle(0xf5d2ba, 1); g.fillCircle(20, 16, 8);
+          g.fillStyle(0x6f4f40, 1); g.fillRect(12, 9, 16, 5); g.fillStyle(0x775c92, 1); g.fillRoundedRect(10, 26, 20, 16, 4);
+          g.fillStyle(0x362b45, 1); g.fillRect(11, 37, 7, 15); g.fillRect(22, 37, 7, 15);
+        });
+        makeTexture(scene, 'npc-z', 36, 50, function (g) {
+          g.fillStyle(0x6e8da4, 1); g.fillCircle(18, 13, 8); g.fillStyle(0xf2d0bb, 1); g.fillCircle(18, 16, 7);
+          g.fillStyle(0x5b768e, 1); g.fillRoundedRect(8, 24, 20, 16, 4); g.fillStyle(0x384753, 1); g.fillRect(10, 40, 6, 8); g.fillRect(20, 40, 6, 8);
+        });
+        makeTexture(scene, 'npc-m', 36, 50, function (g) {
+          g.fillStyle(0xd68fa1, 1); g.fillCircle(18, 13, 8); g.fillStyle(0xf5d4c3, 1); g.fillCircle(18, 16, 7);
+          g.fillStyle(0xb96a7f, 1); g.fillRoundedRect(8, 24, 20, 16, 4); g.fillStyle(0x603847, 1); g.fillRect(10, 40, 6, 8); g.fillRect(20, 40, 6, 8);
+        });
+        makeTexture(scene, 'npc-a', 36, 50, function (g) {
+          g.fillStyle(0xeeb45d, 1); g.fillCircle(18, 13, 8); g.fillStyle(0xf7d6c6, 1); g.fillCircle(18, 16, 7);
+          g.fillStyle(0x8bc2b4, 1); g.fillRoundedRect(8, 24, 20, 16, 4); g.fillStyle(0x43655c, 1); g.fillRect(10, 40, 6, 8); g.fillRect(20, 40, 6, 8);
+        });
+        makeTexture(scene, 'cake', 120, 120, function (g) {
+          g.fillStyle(0xffffff, 0.06); g.fillCircle(60, 60, 54); g.fillStyle(0xfde9d0, 1); g.fillRoundedRect(20, 58, 80, 28, 8);
+          g.fillStyle(0xffc0cb, 1); g.fillRect(20, 48, 80, 14); g.fillStyle(0xfff4dd, 1); g.fillRect(20, 44, 80, 8);
+          g.fillStyle(0xf3d56d, 1); g.fillRect(36, 22, 8, 22); g.fillRect(56, 18, 8, 26); g.fillRect(76, 22, 8, 22);
+          g.fillStyle(0xffb45c, 1); g.fillTriangle(40, 14, 35, 24, 45, 24); g.fillTriangle(60, 10, 55, 20, 65, 20); g.fillTriangle(80, 14, 75, 24, 85, 24);
+        });
+        makeTexture(scene, 'particle', 6, 10, function (g) { g.fillStyle(0xffffff, 1); g.fillRect(0, 0, 6, 10); });
+      }
+      function getFxContext() {
+        if (!FX_CTX) {
+          var Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return null;
+          FX_CTX = new Ctx();
+        }
+        return FX_CTX;
+      }
+      function unlockFxContext() {
+        var ctx = getFxContext();
+        if (ctx && ctx.state === 'suspended' && ctx.resume) ctx.resume();
+      }
+      function makeSound(scene) {
+        var lastTypeAt = 0;
+        function ensureAudioReady() {
+          unlockFxContext();
+        }
+        function beep(freq, duration, type, volume, delay) {
+          var ctx = getFxContext();
+          ensureAudioReady();
+          if (!ctx) return; var now = ctx.currentTime + (delay || 0); var o = ctx.createOscillator(); var gain = ctx.createGain();
+          o.type = type || 'sine'; o.frequency.setValueAtTime(freq || 440, now); gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.exponentialRampToValueAtTime(volume || 0.02, now + 0.01); gain.gain.exponentialRampToValueAtTime(0.0001, now + (duration || 0.08));
+          o.connect(gain); gain.connect(ctx.destination); o.start(now); o.stop(now + (duration || 0.08) + 0.02);
+        }
+        return {
+          click: function () { beep(520, 0.06, 'triangle', 0.156, 0); },
+          hint: function () { beep(659, 0.07, 'triangle', 0.216, 0); beep(880, 0.09, 'triangle', 0.156, 0.05); },
+          success: function () { [523, 659, 784, 1047].forEach(function (f, i) { beep(f, 0.16, 'triangle', 0.156, i * 0.09); }); },
+          birthday: function () {
+            var melody = [
+              [392, 0.20, 0.00], [392, 0.20, 0.24], [440, 0.36, 0.50], [392, 0.36, 0.90], [523, 0.36, 1.30], [494, 0.56, 1.70],
+              [392, 0.20, 2.45], [392, 0.20, 2.69], [440, 0.36, 2.95], [392, 0.36, 3.35], [587, 0.36, 3.75], [523, 0.56, 4.15],
+              [392, 0.20, 4.90], [392, 0.20, 5.14], [784, 0.36, 5.40], [659, 0.36, 5.80], [523, 0.36, 6.20], [494, 0.36, 6.60], [440, 0.56, 7.00],
+              [698, 0.20, 7.78], [698, 0.20, 8.02], [659, 0.36, 8.28], [523, 0.36, 8.68], [587, 0.36, 9.08], [523, 0.62, 9.48]
+            ];
+            melody.forEach(function (note) { beep(note[0], note[1], 'triangle', 0.216, note[2]); });
+            [261, 329, 392].forEach(function (f, i) { beep(f, 1.4, 'sine', 0.042, 9.65 + (i * 0.02)); });
+          },
+          typeTick: function (index, ch) {
+            var now = Date.now();
+            if (!ch || /\s/.test(ch)) return;
+            if (index % 2 !== 0) return;
+            if (now - lastTypeAt < 26) return;
+            lastTypeAt = now;
+            beep(980 + ((index % 4) * 26), 0.03, 'square', 0.102, 0);
+          }
+        };
+      }
+      function initMusic() {
+        if (AUDIO.musicEl) return;
+        AUDIO.musicEl = new Audio("./CORTIS (코르티스) 'GO!' cute ver. - 슈슈보보 shushubobo (128k).ogg");
+        AUDIO.musicEl.loop = true;
+        AUDIO.musicEl.preload = 'auto';
+        AUDIO.musicEl.volume = AUDIO.volume;
+        AUDIO.musicEl.load();
+        AUDIO.musicEl.addEventListener('loadedmetadata', function () {
+          AUDIO.ready = true;
+          if (AUDIO.musicEl.currentTime < AUDIO.startAt) AUDIO.musicEl.currentTime = AUDIO.startAt;
+          if (AUDIO.pendingPlay) {
+            AUDIO.pendingPlay = false;
+            startMusic();
+          }
+        }, { once: true });
+        AUDIO.musicEl.addEventListener('error', function () {
+          console.warn('Hudba se nepodařila načíst.');
+        });
+      }
+      function startMusic() {
+        var playPromise;
+        initMusic();
+        if (!AUDIO.enabled) return;
+        if (!AUDIO.ready) {
+          AUDIO.pendingPlay = true;
+          AUDIO.musicEl.load();
+          return;
+        }
+        AUDIO.musicEl.volume = AUDIO.volume;
+        if (AUDIO.musicEl.readyState >= 1 && AUDIO.musicEl.currentTime < AUDIO.startAt) AUDIO.musicEl.currentTime = AUDIO.startAt;
+        AUDIO.triedAutoplay = true;
+        playPromise = AUDIO.musicEl.play();
+        if (playPromise && playPromise.catch) playPromise.catch(function () {});
+      }
+      function scheduleMusicStart(delayMs) {
+        if (AUDIO.startTimer) window.clearTimeout(AUDIO.startTimer);
+        AUDIO.startTimer = window.setTimeout(function () {
+          AUDIO.startTimer = null;
+          startMusic();
+        }, delayMs || 0);
+      }
+      function stopMusic() {
+        if (AUDIO.startTimer) {
+          window.clearTimeout(AUDIO.startTimer);
+          AUDIO.startTimer = null;
+        }
+        if (AUDIO.musicEl) {
+          AUDIO.musicEl.pause();
+          AUDIO.musicEl.currentTime = 0;
+        }
+      }
+      function createVolumeControl(scene, centerX, topY, width) {
+        var control = {
+          scene: scene,
+          x: centerX,
+          y: topY,
+          width: width,
+          dragging: false
+        };
+        control.bg = scene.add.graphics().setScrollFactor(0).setDepth(706);
+        control.track = scene.add.graphics().setScrollFactor(0).setDepth(707);
+        control.label = scene.add.text(centerX, topY + 8, 'Hlasitost', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#fff0d6' }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(708);
+        control.hit = scene.add.zone(centerX - (width / 2) - 12, topY, width + 24, 50).setOrigin(0, 0).setScrollFactor(0).setDepth(709).setInteractive({ useHandCursor: true });
+        control.redraw = function () {
+          var left = control.x - (control.width / 2), knobX = left + (AUDIO.volume * control.width), trackY = control.y + 34;
+          control.bg.clear();
+          rr(control.bg, left - 12, control.y, control.width + 24, 50, 16, 0x2a2032, 0x6a5747, 0.94);
+          control.track.clear();
+          control.track.lineStyle(5, 0x5e5867, 1);
+          control.track.lineBetween(left, trackY, left + control.width, trackY);
+          control.track.lineStyle(5, 0xe2a352, 1);
+          control.track.lineBetween(left, trackY, knobX, trackY);
+          control.track.fillStyle(0xe2a352, 1);
+          control.track.fillCircle(knobX, trackY, 9);
+          control.label.setPosition(control.x, control.y + 8);
+          control.hit.setPosition(left - 12, control.y).setSize(control.width + 24, 50);
+        };
+        control.setFromPointer = function (pointer) {
+          var left = control.x - (control.width / 2), px = Phaser.Math.Clamp(pointer.x, left, left + control.width);
+          AUDIO.volume = (px - left) / control.width;
+          if (AUDIO.musicEl) AUDIO.musicEl.volume = AUDIO.volume;
+          control.redraw();
+        };
+        control.hit.on('pointerdown', function (pointer) {
+          control.dragging = true;
+          control.setFromPointer(pointer);
+        });
+        scene.input.on('pointermove', function (pointer) {
+          if (control.dragging) control.setFromPointer(pointer);
+        });
+        scene.input.on('pointerup', function () { control.dragging = false; });
+        control.redraw();
+        return control;
+      }
+      function DialogueBox(scene) {
+        this.scene = scene; this.box = scene.add.container(0, 0).setScrollFactor(0).setDepth(1000); this.bg = scene.add.graphics();
+        this.name = scene.add.text(0, 0, '', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '18px', color: '#ffddae', fontStyle: 'bold' });
+        this.body = scene.add.text(0, 0, '', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '19px', color: '#fff4e6', wordWrap: { width: scene.scale.width - 70 } });
+        this.hint = scene.add.text(0, 0, 'Klikni nebo stiskni pro pokračování', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '14px', color: '#dcc4ab' }).setOrigin(1, 1);
+        this.bubble = scene.add.container(0, 0).setDepth(999);
+        this.bubbleBg = scene.add.graphics();
+        this.bubbleText = scene.add.text(0, 0, '', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '16px', color: '#fff4e6', align: 'center', wordWrap: { width: 220 } }).setOrigin(0.5);
+        this.bubble.add([this.bubbleBg, this.bubbleText]);
+        this.bubble.setVisible(false);
+        this.box.add([this.bg, this.name, this.body, this.hint]); this.box.setVisible(false); this.open = false; this.typing = false; this.lines = []; this.index = 0; this.done = null; this.ev = null; this.openedAt = 0; this.resize(scene.scale.width, scene.scale.height);
+      }
+      DialogueBox.prototype.resize = function (w, h) {
+        var bw = Math.min(w - 40, 760), bh = 124, x = Math.floor((w - bw) / 2), y = h - bh - 18;
+        this.bg.clear(); this.bg.fillStyle(0x000000, 0.22); this.bg.fillRoundedRect(x + 5, y + 7, bw, bh, 20); rr(this.bg, x, y, bw, bh, 20, 0x2a2032, 0x6a5747, 0.96);
+        this.name.setPosition(x + 18, y + 12); this.body.setPosition(x + 18, y + 42).setWordWrapWidth(bw - 36); this.hint.setPosition(x + bw - 14, y + bh - 10);
+      };
+      DialogueBox.prototype.show = function (name, lines, done) { this.box.setVisible(false); this.bubble.setVisible(true); this.open = true; this.openedAt = Date.now(); this.lines = lines.slice(); this.index = 0; this.done = done || null; this.speakerName = name; this.name.setText(name); this.next(); };
+      DialogueBox.prototype.next = function () {
+        var self = this, text, i; if (this.index >= this.lines.length) { this.close(); return; } text = this.lines[this.index]; this.body.setText(''); this.typing = true; i = 0; if (this.ev) this.ev.remove(false);
+        this.updateBubble('');
+        this.ev = this.scene.time.addEvent({ delay: 28, repeat: Math.max(text.length - 1, 0), callback: function () { i += 1; self.body.setText(text.slice(0, i)); self.updateBubble(text.slice(0, i)); if (self.scene.sfx && self.scene.sfx.typeTick) self.scene.sfx.typeTick(i, text.charAt(i - 1)); if (i >= text.length) self.typing = false; } });
+      };
+      DialogueBox.prototype.advance = function () { if (!this.open) return false; if (Date.now() - this.openedAt < 120) return false; if (this.typing) { if (this.ev) this.ev.remove(false); this.body.setText(this.lines[this.index]); this.updateBubble(this.lines[this.index]); this.typing = false; return true; } this.index += 1; if (this.index < this.lines.length) this.next(); else this.close(); return true; };
+      DialogueBox.prototype.updateBubble = function (text) {
+        var target = this.scene.getSpeakerTarget ? this.scene.getSpeakerTarget(this.speakerName) : null, cam, localX, localY, bubbleW, bubbleH;
+        if (!target) { this.bubble.setVisible(false); return; }
+        this.bubble.setVisible(true);
+        this.bubbleText.setText(text || this.speakerName);
+        bubbleW = Math.min(Math.max(this.bubbleText.width + 32, 150), 320);
+        bubbleH = this.bubbleText.height + 22;
+        this.bubbleBg.clear();
+        rr(this.bubbleBg, -bubbleW / 2, -bubbleH / 2, bubbleW, bubbleH, 16, 0x2a2032, 0x6a5747, 0.97);
+        cam = this.scene.cameras.main;
+        localX = Phaser.Math.Clamp(target.x - cam.scrollX, bubbleW / 2 + 12, this.scene.scale.width - bubbleW / 2 - 12);
+        localY = Math.max(42 + bubbleH / 2, target.y - cam.scrollY - 58);
+        this.bubble.setPosition(cam.scrollX + localX, cam.scrollY + localY);
+      };
+      DialogueBox.prototype.close = function () { var done = this.done; if (this.ev) this.ev.remove(false); this.box.setVisible(false); this.bubble.setVisible(false); this.open = false; this.typing = false; this.done = null; if (done) done(); };
+
+      function BaseRoom(key, cfg) { Phaser.Scene.call(this, key); this.cfg = cfg; }
+      BaseRoom.prototype = Object.create(Phaser.Scene.prototype); BaseRoom.prototype.constructor = BaseRoom;
+      BaseRoom.prototype.create = function () {
+        var self = this; makeTextures(this); this.sfx = makeSound(this); this.physics.world.setBounds(0, 0, this.cfg.w, this.cfg.h); this.cameras.main.setBounds(0, 0, this.cfg.w, this.cfg.h); this.cameras.main.setBackgroundColor(this.cfg.bg);
+        this.add.rectangle(this.cfg.w / 2, this.cfg.h / 2, this.cfg.w, this.cfg.h, this.cfg.floor).setDepth(-30); this.add.rectangle(this.cfg.w / 2, this.cfg.h / 2, this.cfg.w - 50, this.cfg.h - 50, this.cfg.floor2).setStrokeStyle(10, COLORS.dark, 0.65).setDepth(-29);
+        this.walls = this.physics.add.staticGroup(); this.interactables = []; this.cfg.decor(this);
+        this.player = this.physics.add.sprite(this.cfg.spawn.x, this.cfg.spawn.y, 'player').setDepth(this.cfg.spawn.y); this.player.body.setSize(18, 18).setOffset(11, 30); this.player.setCollideWorldBounds(true); this.physics.add.collider(this.player, this.walls);
+        this.cfg.items.forEach(function (item) { self.addItem(item); }); (this.cfg.npcs || []).forEach(function (npc) { self.addNpc(npc); });
+        this.interactables.forEach(function (item) {
+          if (item.getData && item.getData('kind') === 'npc' && item.body) self.physics.add.collider(self.player, item);
+        });
+        this.cameras.main.setLerp(0.12, 0.12); this.cameras.main.setDeadzone(220, 120); this.cameras.main.startFollow(this.player, true, 0.09, 0.09);
+        this.dialogue = new DialogueBox(this); this.cursors = this.input.keyboard.createCursorKeys(); this.keys = this.input.keyboard.addKeys('W,A,S,D,E,SPACE,ENTER,ESC'); this.makeHud(); this.bindInput(); this.scale.on('resize', this.onResize, this); this.cameras.main.fadeIn(420, 10, 8, 16); if (this.cfg.enter) this.cfg.enter(this);
+      };
+      BaseRoom.prototype.addWall = function (x, y, w, h) { var r = this.add.rectangle(x, y, w, h, 0x000000, 0.001); this.physics.add.existing(r, true); this.walls.add(r); };
+      BaseRoom.prototype.addItem = function (cfg) {
+        var self = this, obj = cfg.make(this); obj.setData('id', cfg.id); obj.setData('name', cfg.name); obj.setData('lines', cfg.lines); obj.setData('kind', 'clue'); obj.setData('hit', cfg.hit || null); if (cfg.body !== false) this.physics.add.existing(obj, true);
+        if (obj.setInteractive) { obj.setInteractive({ useHandCursor: true }); obj.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(obj); }); }
+        if (cfg.label) {
+          obj.setData('labelText', this.add.text(cfg.labelX === undefined ? obj.x : cfg.labelX, cfg.labelY === undefined ? (obj.y + 42) : cfg.labelY, cfg.label, { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '11px', color: '#d9c2a7', align: 'center' }).setOrigin(0.5).setDepth((obj.y || 1) + 2));
+        }
+        obj.setData('ring', this.add.circle(obj.x, obj.y, cfg.rr || 30, cfg.glow || COLORS.gold, 0.16).setStrokeStyle(3, cfg.glow || COLORS.gold, 0.58).setVisible(false).setDepth((obj.y || 1) - 1)); this.interactables.push(obj);
+      };
+      BaseRoom.prototype.addNpc = function (cfg) {
+        var self = this, npc = this.physics.add.staticSprite(cfg.x, cfg.y, cfg.tex).setDepth(cfg.y); npc.setData('id', cfg.id); npc.setData('name', cfg.name); npc.setData('lines', cfg.lines); npc.setData('kind', 'npc'); npc.setInteractive({ useHandCursor: true });
+        npc.body.setSize(12, 10);
+        npc.body.setOffset(12, 38);
+        npc.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(npc); }); npc.setData('ring', this.add.circle(cfg.x, cfg.y - 18, 28, COLORS.cream, 0.16).setStrokeStyle(3, COLORS.cream, 0.62).setVisible(false).setDepth(cfg.y - 1)); this.interactables.push(npc);
+      };
+      BaseRoom.prototype.makeHud = function () {
+        var g = this.add.graphics().setScrollFactor(0).setDepth(700), resetBg = this.add.graphics().setScrollFactor(0).setDepth(701), self = this;
+        rr(g, 18, 18, Math.min(350, this.scale.width - 210), 68, 20, 0x281f31, 0x6a5747, 0.9); this.add.text(36, 32, this.cfg.title, { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '24px', fontStyle: 'bold', color: '#fff0d6' }).setScrollFactor(0).setDepth(701);
+        this.add.text(36, 58, this.cfg.subtitle, { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '14px', color: '#d7bea4' }).setScrollFactor(0).setDepth(701); this.progress = this.add.text(this.scale.width - 170, 24, '', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '14px', color: '#f1d7b5', align: 'right' }).setOrigin(1, 0).setScrollFactor(0).setDepth(701);
+        rr(resetBg, this.scale.width - 150, 18, 132, 42, 16, 0x281f31, 0x6a5747, 0.95); this.resetButton = this.add.text(this.scale.width - 84, 39, 'Restartovat', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '16px', fontStyle: 'bold', color: '#fff0d6' }).setOrigin(0.5).setScrollFactor(0).setDepth(702).setInteractive({ useHandCursor: true });
+        this.volumeControl = createVolumeControl(this, this.scale.width - 84, 68, 90);
+        this.resetButton.on('pointerdown', function () { self.restartGame(); }); this.hintBg = this.add.graphics().setScrollFactor(0).setDepth(920); this.hintTxt = this.add.text(this.scale.width - 107, this.scale.height - 123, 'Klikni / E', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '16px', fontStyle: 'bold', color: '#fff4e6' }).setOrigin(0.5).setScrollFactor(0).setDepth(921); this.redrawHint(); this.refreshProgress();
+      };
+      BaseRoom.prototype.redrawHint = function () { this.hintBg.clear(); rr(this.hintBg, this.scale.width - 196, this.scale.height - 150, 178, 54, 18, 0x261e30, 0x6a5747, 0.86); };
+      BaseRoom.prototype.refreshProgress = function () { this.progress.setText('Stopy: ' + Object.keys(STATE.clues).length + '  |  Rozhovory: ' + Object.keys(STATE.talks).length); };
+      BaseRoom.prototype.bindInput = function () { var self = this; this.input.on('pointerdown', function () { if (self.dialogue.open) self.dialogue.advance(); }); };
+      BaseRoom.prototype.getNpcById = function (id) {
+        var i;
+        for (i = 0; i < this.interactables.length; i += 1) {
+          if (this.interactables[i].getData('id') === id) return this.interactables[i];
+        }
+        return null;
+      };
+      BaseRoom.prototype.getSpeakerTarget = function (speakerName) {
+        var i, item;
+        if (speakerName === 'Mamka') return this.player;
+        for (i = 0; i < this.interactables.length; i += 1) {
+          item = this.interactables[i];
+          if (item.getData('name') === speakerName) return item;
+        }
+        return null;
+      };
+      BaseRoom.prototype.nearest = function () {
+        var best = null, dist = Infinity;
+        this.interactables.forEach(function (i) {
+          var id = i.getData('id'), kind = i.getData('kind'), d;
+          if (kind === 'clue' && STATE.clues[id] && !isPersistentItem(id)) return;
+          d = Phaser.Math.Distance.Between(this.player.x, this.player.y, i.x, i.y);
+          if (d < 120 && d < dist) { dist = d; best = i; }
+        }, this);
+        return best;
+      };
+      BaseRoom.prototype.interact = function (target) {
+        var t = target || this.nearest(), id, kind, self = this; if (!t) return false; id = t.getData('id'); kind = t.getData('kind');
+        if (kind === 'clue' && STATE.clues[id] && !isPersistentItem(id)) return false;
+        if (this.scene.key === 'LivingRoomScene' && kind === 'npc' && !STATE.livingIntroDone) {
+          var expectedId = currentLivingNpcId();
+          if (expectedId && id !== expectedId) {
+            this.dialogue.show('Mamka', ['Nejdřív si promluvím s ' + (expectedId === 'zdenda' ? 'Bráchou Zdendou.' : expectedId === 'anicka' ? 'Aničkou.' : 'Maruškou.')]);
+            this.sfx.click();
+            return true;
+          }
+        }
+        if (id === 'gift' && finalReady() && STATE.finalSpeechDone) {
+          t.getData('hit')(this, t);
+          this.sfx.hint();
+          return true;
+        }
+        if (kind === 'npc' && STATE.talks[id]) { this.dialogue.show(t.getData('name'), ['Pořád mi to vrtá hlavou.']); this.sfx.click(); return true; }
+        this.dialogue.show(t.getData('name'), t.getData('lines'), function () {
+          if (kind === 'npc') setTalk(id);
+          else if (!isPersistentItem(id)) {
+            setClue(id);
+            if (t.disableInteractive) t.disableInteractive();
+          }
+          if (t.getData('hit')) t.getData('hit')(self, t);
+          self.afterInteraction();
+        }); this.sfx.hint(); return true;
+      };
+      BaseRoom.prototype.afterInteraction = function () {
+        var self = this; this.refreshProgress();
+        if (this.scene.key === 'LivingRoomScene' && !STATE.livingIntroDone) {
+          if (STATE.talks.zdenda && STATE.livingIntroStep < 1) {
+            STATE.livingIntroStep = 1;
+            this.progress.setText('Teď si promluv s Aničkou.');
+          }
+          if (STATE.talks.anicka && STATE.livingIntroStep < 2) {
+            STATE.livingIntroStep = 2;
+            this.progress.setText('Teď si promluv s Maruškou.');
+          }
+          if (STATE.talks.zdenda && STATE.talks.anicka && STATE.talks.maruska) {
+            STATE.livingIntroDone = true;
+            STATE.livingIntroStep = 3;
+            this.time.delayedCall(250, function () {
+              self.dialogue.show('Mamka', ['Ach ty moje dětičky...', 'Budu jim muset pomoci to najít.', 'Prohlednu si věci tady v obýváku. Třeba to najdu.'], function () {
+                self.progress.setText('Teď prohledej obývák.');
+              });
+            });
+          }
+        }
+        if (this.scene.key === 'LivingRoomScene' && livingDone() && !this.doneMsg) { this.doneMsg = true; this.time.delayedCall(250, function () { self.dialogue.show('Mamka', ['Hmm, kde to tak může být.', 'Zkusím kuchyň.'], function () { self.progress.setText('Jdi doprava do kuchyně.'); }); }); }
+        if (this.scene.key === 'KitchenScene' && kitchenDone() && !this.doneMsg) { this.doneMsg = true; this.time.delayedCall(250, function () { self.dialogue.show('Mamka', ['Aha, takže se tady peklo něco sladkého.', 'A už něco cítím...', 'Ještě poslední pokoj.'], function () { self.progress.setText('Jdi doprava do posledního pokoje.'); }); }); }
+        if (this.scene.key === 'FinalRoomScene' && finalReady() && !STATE.finalSpeechDone) { STATE.finalSpeechDone = true; this.time.delayedCall(250, function () { self.dialogue.show('Mamka', ['Ty jo... a co je za tím závěsem?'], function () { self.progress.setText('Zkus prozkoumat závěs vpravo dole.'); }); }); }
+      };
+      BaseRoom.prototype.checkExit = function () { var z = this.cfg.exit; if (!z || !z.enabled()) return; if (this.player.x > z.zone.x && this.player.x < z.zone.x + z.zone.w && this.player.y > z.zone.y && this.player.y < z.zone.y + z.zone.h) this.goto(z.target); };
+      BaseRoom.prototype.goto = function (sceneKey) { var self = this; if (this.changingScene) return; this.changingScene = true; this.cameras.main.fadeOut(400, 10, 8, 16); this.time.delayedCall(420, function () { self.scene.start(sceneKey); }); };
+      BaseRoom.prototype.openPause = function () { if (pauseUi.root.classList.contains('visible')) return; pauseUi.scene = this; pauseUi.root.classList.add('visible'); this.scene.pause(); };
+      BaseRoom.prototype.restartGame = function () { resetState(); pauseUi.root.classList.remove('visible'); pauseUi.scene = null; this.scene.start('IntroScene'); };
+      BaseRoom.prototype.onResize = function (size) { this.dialogue.resize(size.width, size.height); this.redrawHint(); this.hintTxt.setPosition(size.width - 107, size.height - 123); this.progress.setPosition(size.width - 170, 24); this.resetButton.setPosition(size.width - 84, 39); if (this.volumeControl) { this.volumeControl.x = size.width - 84; this.volumeControl.y = 68; this.volumeControl.redraw(); } };
+      BaseRoom.prototype.update = function () {
+        var vx = 0, vy = 0, near, act, vector, forcedNpc, forcedText, cam, hintWidth, hintX, hintY;
+        if (Phaser.Input.Keyboard.JustDown(this.keys.ESC) && !this.dialogue.open && !pauseUi.root.classList.contains('visible')) { this.openPause(); return; }
+        if (!this.dialogue.open && !pauseUi.root.classList.contains('visible')) { if (this.cursors.left.isDown || this.keys.A.isDown) vx -= 1; if (this.cursors.right.isDown || this.keys.D.isDown) vx += 1; if (this.cursors.up.isDown || this.keys.W.isDown) vy -= 1; if (this.cursors.down.isDown || this.keys.S.isDown) vy += 1; }
+        vector = new Phaser.Math.Vector2(vx, vy).normalize().scale(150); this.player.body.setVelocity(vector.x, vector.y); this.bob = (this.bob || 0) + (vector.lengthSq() ? 0.17 : 0); this.player.setAngle(vector.lengthSq() ? Math.sin(this.bob) * 2 : 0); if (vector.lengthSq()) this.player.setFlipX(vector.x < 0); this.player.setDepth(this.player.y + 12);
+        near = this.nearest(); this.interactables.forEach(function (i) { var ring = i.getData('ring'); ring.setVisible(i === near); if (i === near) { ring.setAlpha(0.3 + Math.sin(this.time.now / 180) * 0.08); ring.setScale(1.04 + Math.sin(this.time.now / 220) * 0.05); } }, this);
+        if (this.scene.key === 'LivingRoomScene' && !STATE.livingIntroDone) {
+          forcedNpc = this.getNpcById(currentLivingNpcId());
+          if (forcedNpc) {
+            var forcedRing = forcedNpc.getData('ring');
+            forcedRing.setVisible(true);
+            forcedRing.setAlpha(0.38 + Math.sin(this.time.now / 160) * 0.12);
+            forcedRing.setScale(1.12 + Math.sin(this.time.now / 210) * 0.07);
+            forcedText = currentLivingNpcId() === 'zdenda' ? 'Pojď si promluvit se Zdendou' : currentLivingNpcId() === 'anicka' ? 'Pojď si promluvit s Aničkou' : 'Pojď si promluvit s Maruškou';
+          }
+        }
+        this.hintBg.setVisible((!!near || !!forcedNpc) && !this.dialogue.open); this.hintTxt.setVisible((!!near || !!forcedNpc) && !this.dialogue.open);
+        if (forcedText) {
+          this.hintTxt.setText(forcedText);
+          cam = this.cameras.main;
+          hintWidth = Math.min(Math.max(this.hintTxt.width + 32, 180), 280);
+          hintX = Phaser.Math.Clamp(forcedNpc.x - cam.scrollX, hintWidth / 2 + 12, this.scale.width - hintWidth / 2 - 12);
+          hintY = Math.max(42, forcedNpc.y - cam.scrollY - 74);
+          this.hintBg.clear();
+          rr(this.hintBg, hintX - hintWidth / 2, hintY - 20, hintWidth, 42, 16, 0x261e30, 0x6a5747, 0.92);
+          this.hintTxt.setPosition(hintX, hintY + 1);
+        } else {
+          if (near) this.hintTxt.setText('Klikni / E');
+          this.redrawHint();
+          this.hintTxt.setPosition(this.scale.width - 107, this.scale.height - 123);
+        }
+        act = Phaser.Input.Keyboard.JustDown(this.keys.E) || Phaser.Input.Keyboard.JustDown(this.keys.SPACE) || Phaser.Input.Keyboard.JustDown(this.keys.ENTER);
+        if (!pauseUi.root.classList.contains('visible') && act) { if (this.dialogue.open) this.dialogue.advance(); else this.interact(); } this.checkExit();
+      };
+      function IntroScene() { Phaser.Scene.call(this, 'IntroScene'); }
+      IntroScene.prototype = Object.create(Phaser.Scene.prototype); IntroScene.prototype.constructor = IntroScene;
+      IntroScene.prototype.create = function () {
+        var width = this.scale.width, height = this.scale.height, self = this; makeTextures(this); this.sfx = makeSound(this); this.cameras.main.setBackgroundColor('#141018');
+        initMusic();
+        scheduleMusicStart(0);
+        startMusic();
+        this.input.once('pointerdown', function () { unlockFxContext(); if (AUDIO.musicEl && AUDIO.musicEl.paused) startMusic(); });
+        this.input.keyboard.once('keydown', function () { unlockFxContext(); if (AUDIO.musicEl && AUDIO.musicEl.paused) startMusic(); });
+        for (var i = 0; i < 30; i += 1) this.add.circle(Phaser.Math.Between(0, width), Phaser.Math.Between(0, height), Phaser.Math.Between(6, 28), COLORS.gold, Phaser.Math.FloatBetween(0.02, 0.08));
+        var card = this.add.graphics(); rr(card, width / 2 - Math.min(250, width * 0.43), height / 2 - 182, Math.min(500, width * 0.86), 350, 28, 0x241c2d, 0x6a5747, 0.92);
+        this.add.text(width / 2, height / 2 - 96, 'Případ:\nZtracený předmět', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: Math.min(42, width * 0.08) + 'px', fontStyle: 'bold', color: '#fff0d6', align: 'center' }).setOrigin(0.5);
+        this.add.text(width / 2, height / 2 + 2, 'Anička, Zdenda a Maruška sedí s mamkou v obýváku.\nZačíná večer, který bude trochu jiný než ostatní.', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: Math.min(18, width * 0.038) + 'px', color: '#dcc4ab', align: 'center' }).setOrigin(0.5);
+        var start = this.add.container(width / 2, height / 2 + 102), sh = this.add.graphics(), bg = this.add.graphics(), tx = this.add.text(0, 0, 'Začít vyšetřování', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '22px', fontStyle: 'bold', color: '#302216' }).setOrigin(0.5);
+        sh.fillStyle(0x000000, 0.18); sh.fillRoundedRect(-116, -22, 232, 50, 20); rr(bg, -120, -28, 240, 56, 20, COLORS.gold, COLORS.cream, 1); start.add([sh, bg, tx]); start.setSize(240, 56).setInteractive({ useHandCursor: true });
+        start.on('pointerup', function () { resetState(); self.sfx.click(); startMusic(); self.cameras.main.fadeOut(420, 12, 10, 18); self.time.delayedCall(450, function () { self.scene.start('LivingRoomScene'); }); });
+        var reset = this.add.container(width / 2, height / 2 + 170), rs = this.add.graphics(), rb = this.add.graphics(), rt = this.add.text(0, 0, 'Restartovat hru', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '19px', fontStyle: 'bold', color: '#fff0d6' }).setOrigin(0.5);
+        rs.fillStyle(0x000000, 0.14); rs.fillRoundedRect(-106, -18, 212, 42, 18); rr(rb, -110, -22, 220, 48, 18, 0x2a2032, 0x6a5747, 0.95); reset.add([rs, rb, rt]); reset.setSize(220, 48).setInteractive({ useHandCursor: true }); reset.on('pointerup', function () { resetState(); self.scene.restart(); });
+        this.add.sprite(width / 2, 98, 'player').setScale(1.5); this.add.text(width / 2, height - 28, 'Šipky nebo WASD pro pohyb\nKlikání myší na předměty, E jako druhá možnost', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '15px', color: '#cfbaa2', align: 'center' }).setOrigin(0.5, 1); this.cameras.main.fadeIn(420, 10, 8, 16);
+      };
+
+      function LivingRoomScene() {
+        BaseRoom.call(this, 'LivingRoomScene', {
+          w: 920, h: 640, bg: COLORS.bg, floor: 0x2b2233, floor2: 0x35293d, title: 'Obývací pokoj', subtitle: 'Večer plný záhad začíná právě tady.', spawn: { x: 280, y: 390 },
+          exit: { target: 'KitchenScene', zone: { x: 790, y: 310, w: 110, h: 190 }, enabled: livingDone },
+          decor: function (s) {
+            s.add.ellipse(450, 380, 300, 150, 0x49344a, 0.65).setStrokeStyle(4, 0x7d6070, 0.5).setDepth(-10); s.add.rectangle(760, 190, 180, 18, 0x100d14).setDepth(-4); s.add.rectangle(760, 200, 200, 110, 0x1a1620).setStrokeStyle(6, 0x423443).setDepth(-5);
+            s.add.rectangle(470, 405, 210, 90, 0x9c6d5a).setDepth(-5); s.add.rectangle(470, 370, 200, 90, 0x6f8b96).setDepth(-4); s.add.rectangle(470, 455, 200, 28, 0x4b352b).setDepth(-4); s.add.rectangle(250, 380, 110, 66, 0x735d8d).setDepth(-5); s.add.rectangle(250, 425, 124, 30, 0x58486e).setDepth(-4); s.add.rectangle(160, 180, 90, 90, 0x433549).setDepth(-5); s.add.rectangle(160, 223, 72, 20, 0x5a4961).setDepth(-4);
+            s.add.rectangle(840, 320, 38, 110, 0x6c5039).setDepth(-6); s.add.rectangle(840, 420, 54, 86, 0x3b2b22).setStrokeStyle(4, 0x9e7751).setDepth(-5);
+            s.add.rectangle(806, 420, 28, 126, 0xf5d4a0, 0.12).setDepth(-6);
+            s.add.text(726, 420, 'Do kuchyně', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#f5d4a0' }).setOrigin(0.5).setDepth(5);
+            s.addWall(32, 320, 64, 640); s.addWall(460, 32, 920, 64); s.addWall(460, 608, 920, 64); s.addWall(888, 230, 24, 150); s.addWall(888, 565, 24, 86);
+          },
+          items: [
+            { id: 'tv', name: 'Televize', lines: ['V telce dávají zase prd, později si pustím Ulici na Oneplay.'], glow: 0xeeb45d, label: 'Televize', labelY: 272, make: function (s) { return s.add.rectangle(760, 200, 180, 110, 0x1c1823).setStrokeStyle(6, 0x6d5a71); }, body: false },
+            { id: 'couch', name: 'Pohovka', lines: ['Tady si s dětmi sedáváme a koukáme společně na telku.'], glow: COLORS.teal, label: 'Pohovka', labelY: 468, make: function (s) { return s.add.rectangle(470, 390, 210, 90, 0x6f8b96).setStrokeStyle(5, 0x9fc8be); }, body: false },
+            { id: 'remote', name: 'Ovladač', lines: ['Tady asi taky nic není.'], glow: COLORS.rose, label: 'Ovladač', labelX: 220, labelY: 404, make: function (s) { return s.add.rectangle(220, 350, 26, 54, 0x2d2d34).setStrokeStyle(3, 0xc5c5cb); }, body: false },
+            { id: 'door-kitchen', name: 'Průchod do kuchyně', lines: ['Až budu mít jasno, stačí jít doprava.'], glow: COLORS.cream, make: function (s) { return s.add.rectangle(840, 420, 54, 86, 0x3b2b22).setStrokeStyle(4, 0x9e7751); }, body: false, hit: function (s) { if (livingDone()) s.goto('KitchenScene'); } }
+          ],
+          npcs: [
+            { id: 'zdenda', name: 'Zdenda', tex: 'npc-z', x: 350, y: 180, lines: ['Je to zvláštní... něco tu chybí.', 'Možná jídlo. haha'] },
+            { id: 'anicka', name: 'Anička', tex: 'npc-a', x: 430, y: 160, lines: ['Já vím, že to bylo důležité.', 'Vždycky jsem se na to těšila.', 'Když to najdeš... všechno zase zapadne.'] },
+            { id: 'maruska', name: 'Maruška', tex: 'npc-m', x: 520, y: 180, lines: ['Nebyla to jen obyčejná věc.', 'Spíš něco, co dotvářelo atmosféru.', 'Kytičkyyy.'] }
+          ],
+          enter: function (s) {
+            s.time.delayedCall(280, function () {
+              STATE.livingIntroStep = 0;
+              STATE.livingIntroDone = false;
+              s.dialogue.show('Mamka', ['Ty moje děti jsou dneska nějaký divný.', 'Co se děje?']);
+              s.progress.setText('Pojď si promluvit se Zdendou.');
+            });
+          }
+        });
+      }
+      LivingRoomScene.prototype = Object.create(BaseRoom.prototype); LivingRoomScene.prototype.constructor = LivingRoomScene;
+
+      function KitchenScene() {
+        BaseRoom.call(this, 'KitchenScene', {
+          w: 920, h: 640, bg: 0x18131b, floor: 0x31273a, floor2: 0x3b2f45, title: 'Kuchyň', subtitle: 'Tady to začíná dávat smysl.', spawn: { x: 220, y: 420 },
+          exit: { target: 'FinalRoomScene', zone: { x: 800, y: 310, w: 110, h: 190 }, enabled: kitchenDone },
+          decor: function (s) {
+            s.add.rectangle(240, 160, 250, 70, 0xa87b56).setDepth(-5); s.add.rectangle(240, 218, 250, 46, 0x6c5039).setDepth(-4); s.add.rectangle(610, 176, 108, 104, 0xc8cbd3).setStrokeStyle(5, 0x676d77).setDepth(-5); s.add.rectangle(610, 178, 72, 66, 0xc0c4cf).setStrokeStyle(3, 0x7d8593).setDepth(-4); s.add.rectangle(647, 190, 8, 30, 0x4d5868).setDepth(-3); s.add.rectangle(455, 380, 250, 110, 0xb38862).setDepth(-5); s.add.rectangle(455, 440, 250, 40, 0x6c5039).setDepth(-4);
+            s.add.rectangle(845, 320, 38, 110, 0x6c5039).setDepth(-6); s.add.rectangle(845, 420, 54, 86, 0x3b2b22).setStrokeStyle(4, 0x9e7751).setDepth(-5);
+            s.add.rectangle(811, 420, 28, 126, 0xf5d4a0, 0.12).setDepth(-6);
+            s.add.text(698, 420, 'Do posledního pokoje', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#f5d4a0' }).setOrigin(0.5).setDepth(5);
+            s.add.circle(322, 470, 3, 0xf0d8a8, 0.95).setDepth(-2); s.add.circle(336, 478, 2, 0xf0d8a8, 0.92).setDepth(-2); s.add.circle(352, 472, 2, 0xf0d8a8, 0.88).setDepth(-2);
+            s.add.circle(366, 486, 3, 0xf0d8a8, 0.95).setDepth(-2); s.add.circle(380, 494, 2, 0xf0d8a8, 0.9).setDepth(-2); s.add.circle(396, 488, 2, 0xf0d8a8, 0.86).setDepth(-2);
+            s.addWall(32, 320, 64, 640); s.addWall(460, 32, 920, 64); s.addWall(460, 608, 920, 64); s.addWall(888, 230, 24, 150); s.addWall(888, 565, 24, 86);
+          },
+          items: [
+            { id: 'oven', name: 'Trouba', lines: ['Takže se to peklo.'], glow: 0xffc67a, label: 'Trouba', labelX: 610, labelY: 240, make: function (s) { return s.add.rectangle(610, 176, 108, 104, 0xc8cbd3).setStrokeStyle(5, 0x676d77); }, body: false },
+            { id: 'form', name: 'Forma', lines: ['Mělo to tvar.'], glow: COLORS.rose, label: 'Forma', labelX: 240, labelY: 108, make: function (s) { return s.add.ellipse(190, 145, 92, 28, 0x54505d).setStrokeStyle(4, 0x8d8899); }, body: false },
+            { id: 'bowl', name: 'Mísa', lines: ['Sladké. Téměř jistě sladké.'], glow: COLORS.teal, label: 'Mísa', labelX: 456, labelY: 396, make: function (s) { return s.add.ellipse(455, 350, 86, 42, 0xf4e1c1).setStrokeStyle(4, 0xd8c19a); }, body: false },
+            { id: 'car', name: 'Obrázek auta', lines: ['Ne. Tohle s tím nemá nic společného. Ale nové auto bych brala.'], glow: COLORS.gold, label: 'Obrázek auta', labelX: 690, labelY: 554, make: function (s) { var c = s.add.container(690, 492), g = s.add.graphics(); g.fillStyle(0xd44c4c, 1); g.fillRoundedRect(-44, -14, 88, 26, 8); g.fillTriangle(-18, -14, 8, -34, 30, -14); g.fillStyle(0x262733, 1); g.fillCircle(-22, 16, 10); g.fillCircle(26, 16, 10); c.add(g); c.setSize(96, 56); return c; }, body: false },
+            { id: 'door-final', name: 'Průchod do posledního pokoje', lines: ['Jakmile budu mít všechny stopy, stačí jít doprava.'], glow: COLORS.cream, make: function (s) { return s.add.rectangle(845, 420, 54, 86, 0x3b2b22).setStrokeStyle(4, 0x9e7751); }, body: false, hit: function (s) { if (kitchenDone()) s.goto('FinalRoomScene'); } }
+          ],
+          enter: function (s) { s.time.delayedCall(220, function () { s.dialogue.show('Mamka', ['Aaaa, tady jsou nějaké drobečky...', 'Něco se připravovalo.']); }); }
+        });
+      }
+      KitchenScene.prototype = Object.create(BaseRoom.prototype); KitchenScene.prototype.constructor = KitchenScene;
+      function FinalRoomScene() {
+        BaseRoom.call(this, 'FinalRoomScene', {
+          w: 920, h: 640, bg: 0x151118, floor: 0x29212f, floor2: 0x33293a, title: 'Poslední pokoj', subtitle: 'Tady už chybí jen poslední potvrzení.', spawn: { x: 240, y: 430 },
+          decor: function (s) {
+            s.add.rectangle(460, 170, 250, 150, 0x241b2b).setStrokeStyle(6, 0x6c5967).setDepth(-5); s.add.rectangle(460, 175, 210, 100, 0x17131d).setStrokeStyle(3, 0x8c7a88).setDepth(-4); s.add.rectangle(320, 370, 150, 72, 0xb38862).setDepth(-5); s.add.rectangle(320, 408, 150, 22, 0x6c5039).setDepth(-5); s.add.rectangle(610, 320, 138, 64, 0xb38862).setDepth(-5); s.add.rectangle(610, 354, 138, 22, 0x6c5039).setDepth(-5); s.add.rectangle(792, 428, 86, 150, 0x6d3e50).setDepth(-5); s.add.rectangle(778, 428, 10, 150, 0x5b3242).setDepth(-4); s.add.rectangle(806, 428, 10, 150, 0x5b3242).setDepth(-4); s.add.text(792, 515, 'Závěs', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#f5d4a0' }).setOrigin(0.5).setDepth(-3); s.add.ellipse(460, 528, 260, 90, 0x4b344a, 0.55).setDepth(-6);
+            s.addWall(32, 320, 64, 640); s.addWall(888, 320, 64, 640); s.addWall(460, 32, 920, 64); s.addWall(460, 608, 920, 64);
+          },
+          items: [
+            { id: 'calendar', name: 'Kalendář', lines: ['Hmm... kalendář.', '17.4.', 'To mi něco připomíná...'], glow: COLORS.cream, label: 'Kalendář', labelY: 242, make: function (s) { return s.add.rectangle(460, 175, 210, 100, 0x17131d).setStrokeStyle(3, 0x8c7a88); }, body: false },
+            { id: 'plates', name: 'Talířky', lines: ['Talířky...', 'Takže to bude pro víc lidí.'], glow: COLORS.teal, label: 'Talířky', labelX: 320, labelY: 430, make: function (s) { return s.add.ellipse(255, 360, 42, 16, 0xf4e1c1).setStrokeStyle(3, 0xd8c19a); }, body: false },
+            { id: 'spoons', name: 'Lžičky', lines: ['Lžičky...', 'Takže nějaká mňamka.'], glow: COLORS.rose, label: 'Lžičky', labelX: 610, labelY: 392, make: function (s) { return s.add.rectangle(655, 320, 42, 8, 0xded6cc).setStrokeStyle(2, 0xbfb7ae); }, body: false },
+            { id: 'gift', name: 'Závěs', lines: ['Ještě ne...', 'Nejdřív si to musím potvrdit.'], glow: COLORS.gold, make: function (s) { return s.add.rectangle(792, 428, 86, 150, 0x6d3e50, 0.001); }, body: false, hit: function (s) { s.tryOpenGift(); } }
+          ],
+          enter: function (s) { s.time.delayedCall(260, function () { s.dialogue.show('Mamka', ['Já asi vím, co ty moje děti ztratily.', 'Doufám, že nebyly jak pejsek a kočička.']); }); }
+        });
+      }
+      FinalRoomScene.prototype = Object.create(BaseRoom.prototype); FinalRoomScene.prototype.constructor = FinalRoomScene;
+      FinalRoomScene.prototype.tryOpenGift = function () {
+        var gift, ring, self = this; if (!finalReady() || this.openedGift) return; this.openedGift = true; gift = this.interactables.find(function (i) { return i.getData('id') === 'gift'; });
+        stopMusic();
+        if (gift) { gift.setVisible(false); ring = gift.getData('ring'); if (ring) ring.setVisible(false); }
+        this.cameras.main.fade(320, 255, 248, 236, false);
+        this.time.delayedCall(220, function () {
+          self.add.sprite(460, 420, 'cake').setScale(1.6).setDepth(20);
+          self.add.particles(0, 0, 'particle', { x: { min: 360, max: 560 }, y: { min: 300, max: 360 }, lifespan: 2200, speedY: { min: -40, max: 160 }, speedX: { min: -90, max: 90 }, scale: { start: 0.8, end: 0.1 }, quantity: 6, blendMode: 'ADD', tint: [COLORS.gold, COLORS.rose, COLORS.teal, COLORS.cream] });
+          self.sfx.birthday(); self.time.delayedCall(1700, function () { self.scene.start('CelebrationScene'); });
+        });
+      };
+
+      function CelebrationScene() { Phaser.Scene.call(this, 'CelebrationScene'); }
+      CelebrationScene.prototype = Object.create(Phaser.Scene.prototype); CelebrationScene.prototype.constructor = CelebrationScene;
+      CelebrationScene.prototype.create = function () {
+        var width = this.scale.width, height = this.scale.height, self = this; makeTextures(this); this.sfx = makeSound(this); this.cameras.main.setBackgroundColor('#1a1420');
+        for (var i = 0; i < 36; i += 1) this.add.circle(Phaser.Math.Between(0, width), Phaser.Math.Between(0, height), Phaser.Math.Between(18, 54), Phaser.Math.RND.pick([COLORS.gold, COLORS.rose, COLORS.teal, 0xffe7bf]), Phaser.Math.FloatBetween(0.04, 0.1));
+        var cake = this.add.sprite(width / 2, 190, 'cake').setScale(1.6); this.tweens.add({ targets: cake, y: cake.y - 8, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        this.add.particles(0, 0, 'particle', { x: { min: 0, max: width }, y: -20, lifespan: 3500, speedY: { min: 80, max: 180 }, speedX: { min: -40, max: 40 }, scale: { start: 0.8, end: 0.1 }, quantity: 3, blendMode: 'ADD', tint: [COLORS.gold, COLORS.rose, COLORS.teal, COLORS.cream] });
+        this.add.text(width / 2, 304, 'Všechno nejlepší, mami ❤', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: Math.min(40, width * 0.075) + 'px', fontStyle: 'bold', color: '#fff0d6', align: 'center' }).setOrigin(0.5).setShadow(0, 4, 'rgba(0,0,0,0.35)', 10);
+        var panelTop = 338, panelW = Math.min(620, width * 0.9), panelH = 238;
+        var panel = this.add.graphics(); rr(panel, width / 2 - panelW / 2, panelTop, panelW, panelH, 24, 0x2a2032, 0x6a5747, 0.92);
+        this.add.text(width / 2, panelTop + 18, ['Jsi člověk, za kterým můžu přijít s čímkoliv.', 'Vždycky nějak víš, co říct.', '', 'Vaříš tak, že by se o tom měly psát knihy -', 'hlavně tvoje nádivka, bábovky... a vlastně cokoliv si usmyslíš.', '', 'Možná to neříkám často, ale...', 'děkuju ti.', '', 'Za to, že jsi tady.', 'Za to, jaká jsi.', 'Za to, že jsi naše máma.'].join('\n'), { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: Math.min(16, width * 0.029) + 'px', color: '#fff4e6', align: 'center', lineSpacing: 0, wordWrap: { width: panelW - 48 } }).setOrigin(0.5, 0).setShadow(0, 2, 'rgba(0,0,0,0.25)', 6);
+        var restartWrap = this.add.container(width - 118, 42), restartBg = this.add.graphics(), restartTxt = this.add.text(0, 0, 'Restartovat', { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#fff0d6' }).setOrigin(0.5);
+        rr(restartBg, -92, -22, 184, 44, 18, 0x281f31, 0x6a5747, 0.95); restartWrap.add([restartBg, restartTxt]); restartWrap.setSize(184, 44).setInteractive({ useHandCursor: true }); restartWrap.on('pointerup', function () { resetState(); self.scene.start('IntroScene'); });
+        this.cameras.main.fadeIn(750, 255, 248, 236);
+      };
+
+      var game = new Phaser.Game({ type: Phaser.AUTO, parent: 'game', width: 960, height: 640, backgroundColor: '#141018', pixelArt: true, roundPixels: true, scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH, width: 960, height: 640 }, physics: { default: 'arcade', arcade: { gravity: { y: 0 }, debug: false } }, scene: [IntroScene, LivingRoomScene, KitchenScene, FinalRoomScene, CelebrationScene] });
+      initMusic();
+      document.addEventListener('pointerdown', function () { unlockFxContext(); if (!AUDIO.triedAutoplay || (AUDIO.musicEl && AUDIO.musicEl.paused)) startMusic(); }, { once: true });
+      document.addEventListener('keydown', function () { unlockFxContext(); if (!AUDIO.triedAutoplay || (AUDIO.musicEl && AUDIO.musicEl.paused)) startMusic(); }, { once: true });
+      pauseUi.continueBtn.addEventListener('click', function () { var active = pauseUi.scene; pauseUi.root.classList.remove('visible'); pauseUi.scene = null; if (active) { active.scene.resume(); if (active.sfx) active.sfx.click(); } });
+      pauseUi.restartBtn.addEventListener('click', function () { var active = pauseUi.scene; pauseUi.root.classList.remove('visible'); pauseUi.scene = null; if (active) active.restartGame(); });
+      document.getElementById('fatal-reload').addEventListener('click', function () { window.location.reload(); });
+    })();
+  </script>
+</body>
+</html>
