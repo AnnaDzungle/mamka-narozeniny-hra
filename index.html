@@ -115,6 +115,7 @@
         restartBtn: document.getElementById('pause-restart'),
         scene: null
       };
+      function isTouchDevice() { return ('ontouchstart' in window) || ((navigator.maxTouchPoints || 0) > 0); }
       function resetState() { STATE.clues = {}; STATE.talks = {}; STATE.finalSpeechDone = false; STATE.livingIntroStep = 0; STATE.livingIntroDone = false; }
       function setClue(id) { STATE.clues[id] = true; }
       function setTalk(id) { STATE.talks[id] = true; }
@@ -342,7 +343,7 @@
       function BaseRoom(key, cfg) { Phaser.Scene.call(this, key); this.cfg = cfg; }
       BaseRoom.prototype = Object.create(Phaser.Scene.prototype); BaseRoom.prototype.constructor = BaseRoom;
       BaseRoom.prototype.create = function () {
-        var self = this; makeTextures(this); this.sfx = makeSound(this); this.physics.world.setBounds(0, 0, this.cfg.w, this.cfg.h); this.cameras.main.setBounds(0, 0, this.cfg.w, this.cfg.h); this.cameras.main.setBackgroundColor(this.cfg.bg);
+        var self = this; this.touchMode = isTouchDevice(); makeTextures(this); this.sfx = makeSound(this); this.physics.world.setBounds(0, 0, this.cfg.w, this.cfg.h); this.cameras.main.setBounds(0, 0, this.cfg.w, this.cfg.h); this.cameras.main.setBackgroundColor(this.cfg.bg);
         this.add.rectangle(this.cfg.w / 2, this.cfg.h / 2, this.cfg.w, this.cfg.h, this.cfg.floor).setDepth(-30); this.add.rectangle(this.cfg.w / 2, this.cfg.h / 2, this.cfg.w - 50, this.cfg.h - 50, this.cfg.floor2).setStrokeStyle(10, COLORS.dark, 0.65).setDepth(-29);
         this.walls = this.physics.add.staticGroup(); this.interactables = []; this.cfg.decor(this);
         this.player = this.physics.add.sprite(this.cfg.spawn.x, this.cfg.spawn.y, 'player').setDepth(this.cfg.spawn.y); this.player.body.setSize(18, 18).setOffset(11, 30); this.player.setCollideWorldBounds(true); this.physics.add.collider(this.player, this.walls);
@@ -357,8 +358,8 @@
       BaseRoom.prototype.addItem = function (cfg) {
         var self = this, obj = cfg.make(this), hitW, hitH, touchZone;
         obj.setData('id', cfg.id); obj.setData('name', cfg.name); obj.setData('lines', cfg.lines); obj.setData('kind', 'clue'); obj.setData('hit', cfg.hit || null); if (cfg.body !== false) this.physics.add.existing(obj, true);
-        hitW = cfg.tapW || Math.max(obj.width || 0, 72);
-        hitH = cfg.tapH || Math.max(obj.height || 0, 72);
+        hitW = cfg.tapW || Math.max(obj.width || 0, this.touchMode ? 118 : 72);
+        hitH = cfg.tapH || Math.max(obj.height || 0, this.touchMode ? 98 : 72);
         touchZone = this.add.zone(cfg.tapX === undefined ? obj.x : cfg.tapX, cfg.tapY === undefined ? obj.y : cfg.tapY, hitW, hitH).setOrigin(0.5).setDepth((obj.y || 1) + 6).setInteractive({ useHandCursor: true });
         touchZone.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(obj); });
         obj.setData('touchZone', touchZone);
@@ -368,10 +369,14 @@
         obj.setData('ring', this.add.circle(obj.x, obj.y, cfg.rr || 30, cfg.glow || COLORS.gold, 0.16).setStrokeStyle(3, cfg.glow || COLORS.gold, 0.58).setVisible(false).setDepth((obj.y || 1) - 1)); this.interactables.push(obj);
       };
       BaseRoom.prototype.addNpc = function (cfg) {
-        var self = this, npc = this.physics.add.staticSprite(cfg.x, cfg.y, cfg.tex).setDepth(cfg.y); npc.setData('id', cfg.id); npc.setData('name', cfg.name); npc.setData('lines', cfg.lines); npc.setData('kind', 'npc'); npc.setInteractive({ useHandCursor: true });
+        var self = this, npc = this.physics.add.staticSprite(cfg.x, cfg.y, cfg.tex).setDepth(cfg.y), touchZone; npc.setData('id', cfg.id); npc.setData('name', cfg.name); npc.setData('lines', cfg.lines); npc.setData('kind', 'npc'); npc.setInteractive({ useHandCursor: true });
         npc.body.setSize(12, 10);
         npc.body.setOffset(12, 38);
-        npc.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(npc); }); npc.setData('ring', this.add.circle(cfg.x, cfg.y - 18, 28, COLORS.cream, 0.16).setStrokeStyle(3, COLORS.cream, 0.62).setVisible(false).setDepth(cfg.y - 1)); this.interactables.push(npc);
+        npc.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(npc); });
+        touchZone = this.add.zone(cfg.x, cfg.y - 4, this.touchMode ? 98 : 64, this.touchMode ? 120 : 84).setOrigin(0.5).setDepth(cfg.y + 6).setInteractive({ useHandCursor: true });
+        touchZone.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(npc); });
+        npc.setData('touchZone', touchZone);
+        npc.setData('ring', this.add.circle(cfg.x, cfg.y - 18, 28, COLORS.cream, 0.16).setStrokeStyle(3, COLORS.cream, 0.62).setVisible(false).setDepth(cfg.y - 1)); this.interactables.push(npc);
       };
       BaseRoom.prototype.makeHud = function () {
         var g = this.add.graphics().setScrollFactor(0).setDepth(700), resetBg = this.add.graphics().setScrollFactor(0).setDepth(701), self = this;
