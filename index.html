@@ -355,8 +355,13 @@
       };
       BaseRoom.prototype.addWall = function (x, y, w, h) { var r = this.add.rectangle(x, y, w, h, 0x000000, 0.001); this.physics.add.existing(r, true); this.walls.add(r); };
       BaseRoom.prototype.addItem = function (cfg) {
-        var self = this, obj = cfg.make(this); obj.setData('id', cfg.id); obj.setData('name', cfg.name); obj.setData('lines', cfg.lines); obj.setData('kind', 'clue'); obj.setData('hit', cfg.hit || null); if (cfg.body !== false) this.physics.add.existing(obj, true);
-        if (obj.setInteractive) { obj.setInteractive({ useHandCursor: true }); obj.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(obj); }); }
+        var self = this, obj = cfg.make(this), hitW, hitH, touchZone;
+        obj.setData('id', cfg.id); obj.setData('name', cfg.name); obj.setData('lines', cfg.lines); obj.setData('kind', 'clue'); obj.setData('hit', cfg.hit || null); if (cfg.body !== false) this.physics.add.existing(obj, true);
+        hitW = cfg.tapW || Math.max(obj.width || 0, 72);
+        hitH = cfg.tapH || Math.max(obj.height || 0, 72);
+        touchZone = this.add.zone(cfg.tapX === undefined ? obj.x : cfg.tapX, cfg.tapY === undefined ? obj.y : cfg.tapY, hitW, hitH).setOrigin(0.5).setDepth((obj.y || 1) + 6).setInteractive({ useHandCursor: true });
+        touchZone.on('pointerdown', function () { if (!self.dialogue.open && !pauseUi.root.classList.contains('visible')) self.interact(obj); });
+        obj.setData('touchZone', touchZone);
         if (cfg.label) {
           obj.setData('labelText', this.add.text(cfg.labelX === undefined ? obj.x : cfg.labelX, cfg.labelY === undefined ? (obj.y + 42) : cfg.labelY, cfg.label, { fontFamily: 'Trebuchet MS,Verdana,sans-serif', fontSize: '11px', color: '#d9c2a7', align: 'center' }).setOrigin(0.5).setDepth((obj.y || 1) + 2));
         }
@@ -427,6 +432,7 @@
           else if (!isPersistentItem(id)) {
             setClue(id);
             if (t.disableInteractive) t.disableInteractive();
+            if (t.getData('touchZone')) t.getData('touchZone').disableInteractive();
           }
           if (t.getData('hit')) t.getData('hit')(self, t);
           self.afterInteraction();
@@ -567,9 +573,9 @@
           },
           items: [
             { id: 'oven', name: 'Trouba', lines: ['Takže se to peklo.'], glow: 0xffc67a, label: 'Trouba', labelX: 610, labelY: 240, make: function (s) { return s.add.rectangle(610, 176, 108, 104, 0xc8cbd3).setStrokeStyle(5, 0x676d77); }, body: false },
-            { id: 'form', name: 'Forma', lines: ['Mělo to tvar.'], glow: COLORS.rose, label: 'Forma', labelX: 240, labelY: 108, make: function (s) { return s.add.ellipse(190, 145, 92, 28, 0x54505d).setStrokeStyle(4, 0x8d8899); }, body: false },
-            { id: 'bowl', name: 'Mísa', lines: ['Sladké. Téměř jistě sladké.'], glow: COLORS.teal, label: 'Mísa', labelX: 456, labelY: 396, make: function (s) { return s.add.ellipse(455, 350, 86, 42, 0xf4e1c1).setStrokeStyle(4, 0xd8c19a); }, body: false },
-            { id: 'car', name: 'Obrázek auta', lines: ['Ne. Tohle s tím nemá nic společného. Ale nové auto bych brala.'], glow: COLORS.gold, label: 'Obrázek auta', labelX: 690, labelY: 554, make: function (s) { var c = s.add.container(690, 492), g = s.add.graphics(); g.fillStyle(0xd44c4c, 1); g.fillRoundedRect(-44, -14, 88, 26, 8); g.fillTriangle(-18, -14, 8, -34, 30, -14); g.fillStyle(0x262733, 1); g.fillCircle(-22, 16, 10); g.fillCircle(26, 16, 10); c.add(g); c.setSize(96, 56); return c; }, body: false },
+            { id: 'form', name: 'Forma', lines: ['Mělo to tvar.'], glow: COLORS.rose, label: 'Forma', labelX: 240, labelY: 108, tapX: 190, tapY: 145, tapW: 126, tapH: 56, make: function (s) { return s.add.ellipse(190, 145, 92, 28, 0x54505d).setStrokeStyle(4, 0x8d8899); }, body: false },
+            { id: 'bowl', name: 'Mísa', lines: ['Sladké. Téměř jistě sladké.'], glow: COLORS.teal, label: 'Mísa', labelX: 456, labelY: 396, tapX: 455, tapY: 350, tapW: 126, tapH: 74, make: function (s) { return s.add.ellipse(455, 350, 86, 42, 0xf4e1c1).setStrokeStyle(4, 0xd8c19a); }, body: false },
+            { id: 'car', name: 'Obrázek auta', lines: ['Ne. Tohle s tím nemá nic společného. Ale nové auto bych brala.'], glow: COLORS.gold, label: 'Obrázek auta', labelX: 690, labelY: 554, tapX: 690, tapY: 492, tapW: 132, tapH: 82, make: function (s) { var c = s.add.container(690, 492), g = s.add.graphics(); g.fillStyle(0xd44c4c, 1); g.fillRoundedRect(-44, -14, 88, 26, 8); g.fillTriangle(-18, -14, 8, -34, 30, -14); g.fillStyle(0x262733, 1); g.fillCircle(-22, 16, 10); g.fillCircle(26, 16, 10); c.add(g); c.setSize(96, 56); return c; }, body: false },
             { id: 'door-final', name: 'Průchod do posledního pokoje', lines: ['Jakmile budu mít všechny stopy, stačí jít doprava.'], glow: COLORS.cream, make: function (s) { return s.add.rectangle(845, 420, 54, 86, 0x3b2b22).setStrokeStyle(4, 0x9e7751); }, body: false, hit: function (s) { if (kitchenDone()) s.goto('FinalRoomScene'); } }
           ],
           enter: function (s) { s.time.delayedCall(220, function () { s.dialogue.show('Mamka', ['Aaaa, tady jsou nějaké drobečky...', 'Něco se připravovalo.']); }); }
@@ -585,8 +591,8 @@
           },
           items: [
             { id: 'calendar', name: 'Kalendář', lines: ['Hmm... kalendář.', '17.4.', 'To mi něco připomíná...'], glow: COLORS.cream, label: 'Kalendář', labelY: 242, make: function (s) { return s.add.rectangle(460, 175, 210, 100, 0x17131d).setStrokeStyle(3, 0x8c7a88); }, body: false },
-            { id: 'plates', name: 'Talířky', lines: ['Talířky...', 'Takže to bude pro víc lidí.'], glow: COLORS.teal, label: 'Talířky', labelX: 320, labelY: 430, make: function (s) { return s.add.ellipse(255, 360, 42, 16, 0xf4e1c1).setStrokeStyle(3, 0xd8c19a); }, body: false },
-            { id: 'spoons', name: 'Lžičky', lines: ['Lžičky...', 'Takže nějaká mňamka.'], glow: COLORS.rose, label: 'Lžičky', labelX: 610, labelY: 392, make: function (s) { return s.add.rectangle(655, 320, 42, 8, 0xded6cc).setStrokeStyle(2, 0xbfb7ae); }, body: false },
+            { id: 'plates', name: 'Talířky', lines: ['Talířky...', 'Takže to bude pro víc lidí.'], glow: COLORS.teal, label: 'Talířky', labelX: 320, labelY: 430, tapX: 255, tapY: 360, tapW: 104, tapH: 58, make: function (s) { return s.add.ellipse(255, 360, 42, 16, 0xf4e1c1).setStrokeStyle(3, 0xd8c19a); }, body: false },
+            { id: 'spoons', name: 'Lžičky', lines: ['Lžičky...', 'Takže nějaká mňamka.'], glow: COLORS.rose, label: 'Lžičky', labelX: 610, labelY: 392, tapX: 655, tapY: 320, tapW: 104, tapH: 48, make: function (s) { return s.add.rectangle(655, 320, 42, 8, 0xded6cc).setStrokeStyle(2, 0xbfb7ae); }, body: false },
             { id: 'gift', name: 'Závěs', lines: ['Ještě ne...', 'Nejdřív si to musím potvrdit.'], glow: COLORS.gold, make: function (s) { return s.add.rectangle(792, 428, 86, 150, 0x6d3e50, 0.001); }, body: false, hit: function (s) { s.tryOpenGift(); } }
           ],
           enter: function (s) { s.time.delayedCall(260, function () { s.dialogue.show('Mamka', ['Já asi vím, co ty moje děti ztratily.', 'Doufám, že nebyly jak pejsek a kočička.']); }); }
